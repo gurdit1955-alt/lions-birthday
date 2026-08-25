@@ -277,6 +277,10 @@
         <select id="fday"><option value="">— Day —</option></select>
       </div>
     </div>
+    <div class="field">
+      <label>Birth Year</label>
+      <input type="number" id="fyear" placeholder="e.g. 1975" min="1900" />
+    </div>
     <button class="btn-submit" onclick="submitBirthday()">🦁 Register My Birth Date</button>
     <div class="toast" id="toast-ok"></div>
     <div class="toast toast-error" id="toast-err"></div>
@@ -353,6 +357,8 @@ function populateDaySelect() {
     o.textContent = i;
     daySelect.appendChild(o);
   }
+  const yearInput = document.getElementById('fyear');
+  if (yearInput) yearInput.max = String(new Date().getFullYear());
 }
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', populateDaySelect);
@@ -434,26 +440,29 @@ function checkStrength(){const pw=document.getElementById('cpNew').value;const b
 function saveNewPassword(){const cur=document.getElementById('cpCurrent').value,nw=document.getElementById('cpNew').value,conf=document.getElementById('cpConfirm').value,errEl=document.getElementById('cpError');errEl.classList.remove('show');if(cur!==getStoredPw()){errEl.textContent='Current password is incorrect.';errEl.classList.add('show');return;}if(nw.length<6){errEl.textContent='New password must be at least 6 characters.';errEl.classList.add('show');return;}if(nw!==conf){errEl.textContent='Passwords do not match.';errEl.classList.add('show');return;}savePw(nw);closeChangePw();alert('✅ Password changed successfully!');}
 
 async function submitBirthday(){
-  const name=document.getElementById('fname').value.trim(),email=document.getElementById('femail').value.trim(),month=document.getElementById('fmonth').value,day=document.getElementById('fday').value;
-  if(!name||!email||!month||!day){showToast('err','⚠️ Please fill in all fields including your email address.');return;}
-  const entry={id:Date.now(),name,email,month,day:parseInt(day),timestamp:new Date().toLocaleString()};
-  // Save locally
-  const list=getEntries();list.push(entry);saveEntries(list);
-  // Silently sync to Google Sheets in the background — no UI feedback about this
-  if(SHEETS_WEBHOOK && SHEETS_WEBHOOK !== 'YOUR_GOOGLE_APPS_SCRIPT_URL_HERE'){
+  const name=document.getElementById('fname').value.trim(),email=document.getElementById('femail').value.trim(),month=document.getElementById('fmonth').value,day=document.getElementById('fday').value,year=document.getElementById('fyear').value.trim();
+  if(!name||!email||!month||!day||!year){showToast('err','⚠️ Please fill in all fields including your birth year.');return;}
+  const yearNum=parseInt(year),currentYear=new Date().getFullYear();
+  if(!/^\d{4}$/.test(year)||yearNum<1900||yearNum>currentYear){showToast('err','⚠️ Please enter a valid 4-digit birth year.');return;}
+  const entry={id:Date.now(),name,email,month,day:parseInt(day),year:yearNum,timestamp:new Date().toLocaleString()};
+  if(!SHEETS_WEBHOOK || SHEETS_WEBHOOK==='YOUR_GOOGLE_APPS_SCRIPT_URL_HERE'){
+    showToast('err','⚠️ Registration system is not configured. Contact an admin.');
+    return;
+  }
+  try{
     // text/plain avoids a CORS preflight (OPTIONS) request, which Apps Script
     // web apps don't handle — with application/json the preflight was failing
     // silently and the entry never reached the script.
-    fetch(SHEETS_WEBHOOK,{method:'POST',body:JSON.stringify(entry),headers:{'Content-Type':'text/plain;charset=utf-8'}})
-      .then(r=>r.text())
-      .then(t=>console.log('Sheets sync response:',t))
-      .catch(err=>console.warn('Sheets sync failed:',err));
+    const res=await fetch(SHEETS_WEBHOOK,{method:'POST',body:JSON.stringify(entry),headers:{'Content-Type':'text/plain;charset=utf-8'}});
+    if(!res.ok)throw new Error('HTTP '+res.status);
+    showToast('ok','✅ Birthday registered successfully! Asante!');
+    ['fname','femail','fyear'].forEach(id=>document.getElementById(id).value='');
+    document.getElementById('fmonth').selectedIndex = 0;
+    document.getElementById('fday').selectedIndex = 0;
+  }catch(err){
+    console.warn('Registration sync failed:',err);
+    showToast('err','⚠️ Could not save your birthday. Check your connection and try again.');
   }
-  // Always show a clean success message to the member
-  showToast('ok','✅ Birthday registered successfully! Asante!');
-  ['fname','femail'].forEach(id=>document.getElementById(id).value='');
-  document.getElementById('fmonth').selectedIndex = 0;
-  document.getElementById('fday').selectedIndex = 0;
 }
 
 
@@ -461,9 +470,36 @@ function showToast(type,msg){const ok=document.getElementById('toast-ok'),err=do
 
 const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 
-function renderDashboard(){renderStats();renderTable();}
+let liveEntries=[]; // cache of the last successful fetch from Google Sheets
+
+async function fetchLiveEntries(){
+  if(!SHEETS_WEBHOOK || SHEETS_WEBHOOK==='YOUR_GOOGLE_APPS_SCRIPT_URL_HERE'){
+    showToast('err','⚠️ No Google Sheets URL configured.');
+    return [];
+  }
+  const res=await fetch(SHEETS_WEBHOOK,{method:'GET'});
+  if(!res.ok) throw new Error('HTTP '+res.status);
+  const data=await res.json();
+  liveEntries=data.map(e=>({...e,day:parseInt(e.day)}));
+  return liveEntries;
+}
+
+async function renderDashboard(){
+  document.getElementById('statsRow').innerHTML=`<div class="stat-card"><div class="stat-num">…</div><div class="stat-label">Loading from Sheets</div></div>`;
+  document.getElementById('tableArea').innerHTML=`<div class="empty-state"><span class="emoji">🔄</span><p>Loading member birthdays from Google Sheets…</p></div>`;
+  try{
+    await fetchLiveEntries();
+    renderStats();
+    renderTable();
+  }catch(err){
+    console.warn('Failed to load from Sheets:',err);
+    document.getElementById('tableArea').innerHTML=`<div class="empty-state"><span class="emoji">⚠️</span><p>Could not load data from Google Sheets. Check your connection and try again.</p></div>`;
+    document.getElementById('statsRow').innerHTML='';
+    showToast('err','⚠️ Could not load data from Google Sheets.');
+  }
+}
 function renderStats(){
-  const entries=getEntries(),now=new Date(),tm=MONTHS[now.getMonth()],td=now.getDate();
+  const entries=liveEntries,now=new Date(),tm=MONTHS[now.getMonth()],td=now.getDate();
   const today=entries.filter(e=>e.month===tm&&e.day===td).length;
   const thisM=entries.filter(e=>e.month===tm).length;
   document.getElementById('statsRow').innerHTML=`
@@ -475,27 +511,27 @@ function renderStats(){
 }
 function renderTable(){
   const q=(document.getElementById('searchInput')?.value||'').toLowerCase();
-  let entries=getEntries();
+  let entries=liveEntries;
   if(q)entries=entries.filter(e=>e.name.toLowerCase().includes(q)||e.month.toLowerCase().includes(q));
-  entries.sort((a,b)=>MONTHS.indexOf(a.month)-MONTHS.indexOf(b.month)||a.day-b.day);
+  entries=[...entries].sort((a,b)=>MONTHS.indexOf(a.month)-MONTHS.indexOf(b.month)||a.day-b.day);
   const area=document.getElementById('tableArea');
   if(!entries.length){area.innerHTML=`<div class="empty-state"><span class="emoji">🦁</span><p>No member birthdays registered yet.</p></div>`;return;}
-  area.innerHTML=`<table><thead><tr><th>#</th><th>Member Name</th><th>Email</th><th>Month</th><th>Day</th><th>Registered</th></tr></thead><tbody>
-    ${entries.map((e,i)=>`<tr><td style="color:var(--muted);font-size:0.78rem">${i+1}</td><td>${e.name}</td><td style="color:var(--muted)">${e.email}</td><td><span class="month-badge">${e.month}</span></td><td><span class="day-badge">${e.day}</span></td><td style="color:var(--muted);font-size:0.78rem">${e.timestamp}</td></tr>`).join('')}
+  area.innerHTML=`<table><thead><tr><th>#</th><th>Member Name</th><th>Email</th><th>Month</th><th>Day</th><th>Year</th><th>Registered</th></tr></thead><tbody>
+    ${entries.map((e,i)=>`<tr><td style="color:var(--muted);font-size:0.78rem">${i+1}</td><td>${e.name}</td><td style="color:var(--muted)">${e.email}</td><td><span class="month-badge">${e.month}</span></td><td><span class="day-badge">${e.day}</span></td><td>${e.year||'—'}</td><td style="color:var(--muted);font-size:0.78rem">${e.timestamp}</td></tr>`).join('')}
   </tbody></table>`;
 }
 
 function downloadExcel(){
-  const entries=getEntries();if(!entries.length){alert('No entries to export.');return;}
+  const entries=liveEntries;if(!entries.length){alert('No entries to export.');return;}
   const wb=XLSX.utils.book_new();
-  const ws=XLSX.utils.aoa_to_sheet([['#','Name','Email','Month','Day','Registered At'],...entries.map((e,i)=>[i+1,e.name,e.email,e.month,e.day,e.timestamp])]);
-  ws['!cols']=[{wch:5},{wch:24},{wch:28},{wch:14},{wch:8},{wch:22}];
+  const ws=XLSX.utils.aoa_to_sheet([['#','Name','Email','Month','Day','Year','Registered At'],...entries.map((e,i)=>[i+1,e.name,e.email,e.month,e.day,e.year||'',e.timestamp])]);
+  ws['!cols']=[{wch:5},{wch:24},{wch:28},{wch:14},{wch:8},{wch:8},{wch:22}];
   XLSX.utils.book_append_sheet(wb,ws,'Member Birthdays');
   XLSX.writeFile(wb,'LionsClubEldoret_Birthdays.xlsx');
 }
 
 function downloadPDF(){
-  const entries=getEntries();if(!entries.length){alert('No entries to export.');return;}
+  const entries=liveEntries;if(!entries.length){alert('No entries to export.');return;}
   const {jsPDF}=window.jspdf;
   const doc=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
   // Header
@@ -508,7 +544,7 @@ function downloadPDF(){
   doc.setFontSize(8);doc.setTextColor(180,180,200);
   doc.text(`Generated: ${new Date().toLocaleString()}     Total Members: ${entries.length}`,14,26.5);
   // Table
-  const cols=['#','Name','Email','Month','Day','Registered At'],widths=[10,55,68,28,14,52];
+  const cols=['#','Name','Email','Month','Day','Year','Registered At'],widths=[10,50,60,26,12,16,50];
   let y=38;
   doc.setFillColor(0,48,135);doc.rect(14,y-5,269,9,'F');
   doc.setTextColor(255,255,255);doc.setFontSize(8);doc.setFont('helvetica','bold');
@@ -521,7 +557,7 @@ function downloadPDF(){
     doc.rect(14,y-4.5,269,8,'F');
     if(idx%2===0){doc.setFillColor(200,146,42);doc.rect(14,y-4.5,2,8,'F');}
     doc.setTextColor(0,26,82);doc.setFontSize(7.5);doc.setFont('helvetica','normal');
-    [idx+1,e.name,e.email,e.month,e.day,e.timestamp].forEach((v,i)=>doc.text(String(v),widths.slice(0,i).reduce((a,b)=>a+b,0)+16,y));
+    [idx+1,e.name,e.email,e.month,e.day,e.year||'—',e.timestamp].forEach((v,i)=>doc.text(String(v),widths.slice(0,i).reduce((a,b)=>a+b,0)+16,y));
     y+=8;
   });
   // Footer
@@ -530,7 +566,19 @@ function downloadPDF(){
   doc.save('LionsClubEldoret_Birthdays.pdf');
 }
 
-function clearAll(){if(confirm('Delete all member birthday entries? This cannot be undone.')){saveEntries([]);renderDashboard();}}
+async function clearAll(){
+  if(!confirm('Delete ALL member birthday entries from the Google Sheet? This cannot be undone.'))return;
+  if(!SHEETS_WEBHOOK || SHEETS_WEBHOOK==='YOUR_GOOGLE_APPS_SCRIPT_URL_HERE'){alert('No Google Sheets URL configured.');return;}
+  try{
+    const res=await fetch(SHEETS_WEBHOOK,{method:'POST',body:JSON.stringify({action:'clear'}),headers:{'Content-Type':'text/plain;charset=utf-8'}});
+    if(!res.ok)throw new Error('HTTP '+res.status);
+    showToast('ok','✅ All entries cleared.');
+    renderDashboard();
+  }catch(err){
+    console.warn('Clear failed:',err);
+    showToast('err','⚠️ Could not clear entries. Try again.');
+  }
+}
 
 // Clear any expired lockout on page load
 (function(){const a=getAttempts();if(a.lockUntil>0&&a.lockUntil<Date.now()){resetAttempts();}})();
