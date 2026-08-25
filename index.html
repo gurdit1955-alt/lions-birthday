@@ -304,7 +304,7 @@
       <button class="btn-action btn-excel" onclick="downloadExcel()">⬇ Excel</button>
       <button class="btn-action btn-pdf" onclick="downloadPDF()">⬇ PDF</button>
       <button class="btn-action btn-chpw" onclick="openChangePw()">🔑 Password</button>
-      <button class="btn-action btn-clear" onclick="clearAll()">🗑 Clear</button>
+      <button class="btn-action btn-clear" id="deleteSelBtn" onclick="deleteSelected()" disabled>🗑 Delete Selected (0)</button>
     </div>
   </div>
 
@@ -450,21 +450,39 @@ async function submitBirthday(){
   if(!name||!email||!month||!day||!year){showToast('err','⚠️ Please fill in all fields including your birth year.');return;}
   const yearNum=parseInt(year),currentYear=new Date().getFullYear();
   if(!/^\d{4}$/.test(year)||yearNum<1900||yearNum>currentYear){showToast('err','⚠️ Please enter a valid 4-digit birth year.');return;}
-  const entry={id:Date.now(),name,email,month,day:parseInt(day),year:yearNum,timestamp:nairobiTimestamp()};
   if(!SHEETS_WEBHOOK || SHEETS_WEBHOOK==='YOUR_GOOGLE_APPS_SCRIPT_URL_HERE'){
     showToast('err','⚠️ Registration system is not configured. Contact an admin.');
     return;
   }
   const btn=document.getElementById('submitBtn');
   isSubmittingBirthday=true;
-  if(btn){btn.disabled=true;btn.dataset.origText=btn.textContent;btn.textContent='Registering…';}
+  if(btn){btn.disabled=true;btn.dataset.origText=btn.textContent;btn.textContent='Checking…';}
+  let action='add';
+  try{
+    // Check whether this email already has a registration — if so, ask
+    // whether this submission should amend it instead of creating a duplicate.
+    const existing=await fetchLiveEntries();
+    const match=existing.find(e=>(e.email||'').toLowerCase()===email.toLowerCase());
+    if(match){
+      const wantsAmend=confirm(
+        `You already have a registration on file:\n\n`+
+        `${match.name} — ${match.month} ${match.day}, ${match.year||'—'}\n\n`+
+        `Click OK to UPDATE that registration with the new details you just entered, or Cancel to register as a separate new entry.`
+      );
+      action=wantsAmend?'update':'add';
+    }
+  }catch(err){
+    console.warn('Duplicate check failed, proceeding as new entry:',err);
+  }
+  const entry={id:Date.now(),name,email,month,day:parseInt(day),year:yearNum,timestamp:nairobiTimestamp(),action};
+  if(btn)btn.textContent=action==='update'?'Updating…':'Registering…';
   try{
     // text/plain avoids a CORS preflight (OPTIONS) request, which Apps Script
     // web apps don't handle — with application/json the preflight was failing
     // silently and the entry never reached the script.
     const res=await fetch(SHEETS_WEBHOOK,{method:'POST',body:JSON.stringify(entry),headers:{'Content-Type':'text/plain;charset=utf-8'}});
     if(!res.ok)throw new Error('HTTP '+res.status);
-    showToast('ok','✅ Birthday registered successfully! Asante!');
+    showToast('ok',action==='update'?'✅ Your registration has been updated! Asante!':'✅ Birthday registered successfully! Asante!');
     ['fname','femail','fyear'].forEach(id=>document.getElementById(id).value='');
     document.getElementById('fmonth').selectedIndex = 0;
     document.getElementById('fday').selectedIndex = 0;
@@ -524,15 +542,64 @@ function renderStats(){
     <div class="stat-card"><div class="stat-num">${[...new Set(entries.map(e=>e.month))].length}</div><div class="stat-label">Months Covered</div></div>
   `;
 }
+let selectedKeys=new Set(); // keys of "email|||timestamp" for rows selected for deletion
+
+function entryKey(e){ return (e.email||'')+'|||'+(e.timestamp||''); }
+
+function toggleRowSelect(key,checked){
+  if(checked)selectedKeys.add(key); else selectedKeys.delete(key);
+  updateDeleteButtonState();
+  const selectAllBox=document.getElementById('selectAllBox');
+  if(selectAllBox){
+    const boxes=document.querySelectorAll('.row-select');
+    selectAllBox.checked=boxes.length>0 && [...boxes].every(b=>b.checked);
+  }
+}
+function toggleSelectAll(checked){
+  document.querySelectorAll('.row-select').forEach(b=>{
+    b.checked=checked;
+    if(checked)selectedKeys.add(b.dataset.key); else selectedKeys.delete(b.dataset.key);
+  });
+  updateDeleteButtonState();
+}
+function updateDeleteButtonState(){
+  const btn=document.getElementById('deleteSelBtn');
+  if(!btn)return;
+  btn.textContent=`🗑 Delete Selected (${selectedKeys.size})`;
+  btn.disabled=selectedKeys.size===0;
+}
+
+async function deleteSelected(){
+  if(selectedKeys.size===0)return;
+  if(!confirm(`Delete ${selectedKeys.size} selected member${selectedKeys.size>1?'s':''} from the Google Sheet? This cannot be undone.`))return;
+  if(!SHEETS_WEBHOOK || SHEETS_WEBHOOK==='YOUR_GOOGLE_APPS_SCRIPT_URL_HERE'){alert('No Google Sheets URL configured.');return;}
+  const keys=[...selectedKeys].map(k=>{
+    const idx=k.lastIndexOf('|||');
+    return {email:k.slice(0,idx),timestamp:k.slice(idx+3)};
+  });
+  try{
+    const res=await fetch(SHEETS_WEBHOOK,{method:'POST',body:JSON.stringify({action:'delete',keys}),headers:{'Content-Type':'text/plain;charset=utf-8'}});
+    if(!res.ok)throw new Error('HTTP '+res.status);
+    showToast('ok','✅ Selected entries deleted.');
+    selectedKeys.clear();
+    renderDashboard();
+  }catch(err){
+    console.warn('Delete failed:',err);
+    showToast('err','⚠️ Could not delete selected entries. Try again.');
+  }
+}
+
 function renderTable(){
   const q=(document.getElementById('searchInput')?.value||'').toLowerCase();
   let entries=liveEntries;
   if(q)entries=entries.filter(e=>e.name.toLowerCase().includes(q)||e.month.toLowerCase().includes(q));
   entries=[...entries].sort((a,b)=>MONTHS.indexOf(a.month)-MONTHS.indexOf(b.month)||a.day-b.day);
   const area=document.getElementById('tableArea');
+  selectedKeys.clear();
+  updateDeleteButtonState();
   if(!entries.length){area.innerHTML=`<div class="empty-state"><span class="emoji">🦁</span><p>No member birthdays registered yet.</p></div>`;return;}
-  area.innerHTML=`<table><thead><tr><th>#</th><th>Member Name</th><th>Email</th><th>Month</th><th>Day</th><th>Year</th><th>Registered</th></tr></thead><tbody>
-    ${entries.map((e,i)=>`<tr><td style="color:var(--muted);font-size:0.78rem">${i+1}</td><td>${e.name}</td><td style="color:var(--muted)">${e.email}</td><td><span class="month-badge">${e.month}</span></td><td><span class="day-badge">${e.day}</span></td><td>${e.year||'—'}</td><td style="color:var(--muted);font-size:0.78rem">${e.timestamp}</td></tr>`).join('')}
+  area.innerHTML=`<table><thead><tr><th><input type="checkbox" id="selectAllBox" onchange="toggleSelectAll(this.checked)" /></th><th>Member Name</th><th>Email</th><th>Date</th><th>Month</th><th>Year</th></tr></thead><tbody>
+    ${entries.map((e)=>{const key=entryKey(e);return `<tr><td><input type="checkbox" class="row-select" data-key="${key.replace(/"/g,'&quot;')}" onchange="toggleRowSelect(this.dataset.key,this.checked)" /></td><td>${e.name}</td><td style="color:var(--muted)">${e.email}</td><td><span class="day-badge">${e.day}</span></td><td><span class="month-badge">${e.month}</span></td><td>${e.year||'—'}</td></tr>`;}).join('')}
   </tbody></table>`;
 }
 
@@ -579,20 +646,6 @@ function downloadPDF(){
   doc.setFontSize(7);doc.setTextColor(150,150,170);
   doc.text('Lions Club of Eldoret  –  We Serve  –  Confidential',14,200);
   doc.save('LionsClubEldoret_Birthdays.pdf');
-}
-
-async function clearAll(){
-  if(!confirm('Delete ALL member birthday entries from the Google Sheet? This cannot be undone.'))return;
-  if(!SHEETS_WEBHOOK || SHEETS_WEBHOOK==='YOUR_GOOGLE_APPS_SCRIPT_URL_HERE'){alert('No Google Sheets URL configured.');return;}
-  try{
-    const res=await fetch(SHEETS_WEBHOOK,{method:'POST',body:JSON.stringify({action:'clear'}),headers:{'Content-Type':'text/plain;charset=utf-8'}});
-    if(!res.ok)throw new Error('HTTP '+res.status);
-    showToast('ok','✅ All entries cleared.');
-    renderDashboard();
-  }catch(err){
-    console.warn('Clear failed:',err);
-    showToast('err','⚠️ Could not clear entries. Try again.');
-  }
 }
 
 // Clear any expired lockout on page load
