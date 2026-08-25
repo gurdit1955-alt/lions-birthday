@@ -341,9 +341,24 @@ function getAttempts()  { try { return JSON.parse(localStorage.getItem('lce_atte
 function saveAttempts(a){ localStorage.setItem('lce_attempts', JSON.stringify(a)); }
 function resetAttempts(){ saveAttempts({count:0,lockUntil:0}); }
 
-// Day select
-const daySelect = document.getElementById('fday');
-for (let i=1;i<=31;i++){const o=document.createElement('option');o.value=i;o.textContent=i;daySelect.appendChild(o);}
+// Day select — populate after DOM is ready
+function populateDaySelect() {
+  const daySelect = document.getElementById('fday');
+  if (!daySelect) return;
+  // Clear existing options (keep placeholder)
+  while (daySelect.options.length > 1) daySelect.remove(1);
+  for (let i = 1; i <= 31; i++) {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = i;
+    daySelect.appendChild(o);
+  }
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', populateDaySelect);
+} else {
+  populateDaySelect();
+}
 
 function toggleEye(id,btn){const i=document.getElementById(id);if(i.type==='password'){i.type='text';btn.textContent='🙈';}else{i.type='password';btn.textContent='👁';}}
 
@@ -412,7 +427,8 @@ function emergencyReset(){
   } else {
     alert('❌ Incorrect reset code.');
   }
-}['cpCurrent','cpNew','cpConfirm'].forEach(id=>document.getElementById(id).value='');document.getElementById('cpError').classList.remove('show');document.getElementById('pwStrength').style.cssText='';document.getElementById('changePwModal').classList.remove('hidden');}
+}
+function openChangePw(){['cpCurrent','cpNew','cpConfirm'].forEach(id=>document.getElementById(id).value='');document.getElementById('cpError').classList.remove('show');document.getElementById('pwStrength').style.cssText='';document.getElementById('changePwModal').classList.remove('hidden');}
 function closeChangePw(){document.getElementById('changePwModal').classList.add('hidden');}
 function checkStrength(){const pw=document.getElementById('cpNew').value;const bar=document.getElementById('pwStrength');let s=0;if(pw.length>=6)s++;if(pw.length>=10)s++;if(/[A-Z]/.test(pw))s++;if(/[0-9]/.test(pw))s++;if(/[^A-Za-z0-9]/.test(pw))s++;bar.style.background=['#e74c3c','#e74c3c','#f39c12','#2ecc71','#27ae60'][s-1]||'#ddd';bar.style.width=['20%','35%','55%','80%','100%'][s-1]||'0%';}
 function saveNewPassword(){const cur=document.getElementById('cpCurrent').value,nw=document.getElementById('cpNew').value,conf=document.getElementById('cpConfirm').value,errEl=document.getElementById('cpError');errEl.classList.remove('show');if(cur!==getStoredPw()){errEl.textContent='Current password is incorrect.';errEl.classList.add('show');return;}if(nw.length<6){errEl.textContent='New password must be at least 6 characters.';errEl.classList.add('show');return;}if(nw!==conf){errEl.textContent='Passwords do not match.';errEl.classList.add('show');return;}savePw(nw);closeChangePw();alert('✅ Password changed successfully!');}
@@ -425,11 +441,19 @@ async function submitBirthday(){
   const list=getEntries();list.push(entry);saveEntries(list);
   // Silently sync to Google Sheets in the background — no UI feedback about this
   if(SHEETS_WEBHOOK && SHEETS_WEBHOOK !== 'YOUR_GOOGLE_APPS_SCRIPT_URL_HERE'){
-    fetch(SHEETS_WEBHOOK,{method:'POST',body:JSON.stringify(entry),headers:{'Content-Type':'application/json'}}).catch(()=>{});
+    // text/plain avoids a CORS preflight (OPTIONS) request, which Apps Script
+    // web apps don't handle — with application/json the preflight was failing
+    // silently and the entry never reached the script.
+    fetch(SHEETS_WEBHOOK,{method:'POST',body:JSON.stringify(entry),headers:{'Content-Type':'text/plain;charset=utf-8'}})
+      .then(r=>r.text())
+      .then(t=>console.log('Sheets sync response:',t))
+      .catch(err=>console.warn('Sheets sync failed:',err));
   }
   // Always show a clean success message to the member
   showToast('ok','✅ Birthday registered successfully! Asante!');
-  ['fname','femail','fmonth','fday'].forEach(id=>document.getElementById(id).value='');
+  ['fname','femail'].forEach(id=>document.getElementById(id).value='');
+  document.getElementById('fmonth').selectedIndex = 0;
+  document.getElementById('fday').selectedIndex = 0;
 }
 
 
