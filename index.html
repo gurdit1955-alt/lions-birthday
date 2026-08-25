@@ -281,7 +281,7 @@
       <label>Birth Year</label>
       <input type="number" id="fyear" placeholder="e.g. 1975" min="1900" />
     </div>
-    <button class="btn-submit" onclick="submitBirthday()">🦁 Register My Birth Date</button>
+    <button class="btn-submit" id="submitBtn" onclick="submitBirthday()">🦁 Register My Birth Date</button>
     <div class="toast" id="toast-ok"></div>
     <div class="toast toast-error" id="toast-err"></div>
   </div>
@@ -439,16 +439,25 @@ function closeChangePw(){document.getElementById('changePwModal').classList.add(
 function checkStrength(){const pw=document.getElementById('cpNew').value;const bar=document.getElementById('pwStrength');let s=0;if(pw.length>=6)s++;if(pw.length>=10)s++;if(/[A-Z]/.test(pw))s++;if(/[0-9]/.test(pw))s++;if(/[^A-Za-z0-9]/.test(pw))s++;bar.style.background=['#e74c3c','#e74c3c','#f39c12','#2ecc71','#27ae60'][s-1]||'#ddd';bar.style.width=['20%','35%','55%','80%','100%'][s-1]||'0%';}
 function saveNewPassword(){const cur=document.getElementById('cpCurrent').value,nw=document.getElementById('cpNew').value,conf=document.getElementById('cpConfirm').value,errEl=document.getElementById('cpError');errEl.classList.remove('show');if(cur!==getStoredPw()){errEl.textContent='Current password is incorrect.';errEl.classList.add('show');return;}if(nw.length<6){errEl.textContent='New password must be at least 6 characters.';errEl.classList.add('show');return;}if(nw!==conf){errEl.textContent='Passwords do not match.';errEl.classList.add('show');return;}savePw(nw);closeChangePw();alert('✅ Password changed successfully!');}
 
+function nairobiTimestamp(){
+  return new Date().toLocaleString('en-KE',{timeZone:'Africa/Nairobi',year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:true});
+}
+
+let isSubmittingBirthday=false;
 async function submitBirthday(){
+  if(isSubmittingBirthday)return; // ignore extra clicks while a submission is already in flight
   const name=document.getElementById('fname').value.trim(),email=document.getElementById('femail').value.trim(),month=document.getElementById('fmonth').value,day=document.getElementById('fday').value,year=document.getElementById('fyear').value.trim();
   if(!name||!email||!month||!day||!year){showToast('err','⚠️ Please fill in all fields including your birth year.');return;}
   const yearNum=parseInt(year),currentYear=new Date().getFullYear();
   if(!/^\d{4}$/.test(year)||yearNum<1900||yearNum>currentYear){showToast('err','⚠️ Please enter a valid 4-digit birth year.');return;}
-  const entry={id:Date.now(),name,email,month,day:parseInt(day),year:yearNum,timestamp:new Date().toLocaleString()};
+  const entry={id:Date.now(),name,email,month,day:parseInt(day),year:yearNum,timestamp:nairobiTimestamp()};
   if(!SHEETS_WEBHOOK || SHEETS_WEBHOOK==='YOUR_GOOGLE_APPS_SCRIPT_URL_HERE'){
     showToast('err','⚠️ Registration system is not configured. Contact an admin.');
     return;
   }
+  const btn=document.getElementById('submitBtn');
+  isSubmittingBirthday=true;
+  if(btn){btn.disabled=true;btn.dataset.origText=btn.textContent;btn.textContent='Registering…';}
   try{
     // text/plain avoids a CORS preflight (OPTIONS) request, which Apps Script
     // web apps don't handle — with application/json the preflight was failing
@@ -462,6 +471,9 @@ async function submitBirthday(){
   }catch(err){
     console.warn('Registration sync failed:',err);
     showToast('err','⚠️ Could not save your birthday. Check your connection and try again.');
+  }finally{
+    isSubmittingBirthday=false;
+    if(btn){btn.disabled=false;btn.textContent=btn.dataset.origText||'🦁 Register My Birth Date';}
   }
 }
 
@@ -477,7 +489,10 @@ async function fetchLiveEntries(){
     showToast('err','⚠️ No Google Sheets URL configured.');
     return [];
   }
-  const res=await fetch(SHEETS_WEBHOOK,{method:'GET'});
+  // cache-bust: the browser (and some CDNs) will otherwise cache this GET
+  // request by URL, showing a stale snapshot instead of the latest rows.
+  const url=SHEETS_WEBHOOK+(SHEETS_WEBHOOK.includes('?')?'&':'?')+'t='+Date.now();
+  const res=await fetch(url,{method:'GET',cache:'no-store'});
   if(!res.ok) throw new Error('HTTP '+res.status);
   const data=await res.json();
   liveEntries=data.map(e=>({...e,day:parseInt(e.day)}));
@@ -542,7 +557,7 @@ function downloadPDF(){
   doc.setFontSize(9);doc.setTextColor(255,255,255);
   doc.text('Member Birthday Registry  |  We Serve  |  District 411A Kenya',14,20);
   doc.setFontSize(8);doc.setTextColor(180,180,200);
-  doc.text(`Generated: ${new Date().toLocaleString()}     Total Members: ${entries.length}`,14,26.5);
+  doc.text(`Generated: ${nairobiTimestamp()} EAT     Total Members: ${entries.length}`,14,26.5);
   // Table
   const cols=['#','Name','Email','Month','Day','Year','Registered At'],widths=[10,50,60,26,12,16,50];
   let y=38;
